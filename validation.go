@@ -514,6 +514,11 @@ func ValidateIPOrDomain(
 
 // ValidateIP checks if the IP is valid for SSRF protection.
 // Note: the allowed ranges option is the highest priority to bypass other rules.
+//
+// With PublicIPOnly, every IP that is not publicly routable is blocked: private, loopback,
+// link-local, multicast, unspecified, carrier-grade NAT, documentation, benchmarking and
+// reserved ranges. IPv4 addresses embedded in IPv4-mapped, NAT64 (64:ff9b::/96) and
+// 6to4 (2002::/16) IPv6 addresses are checked as IPv4 addresses.
 func ValidateIP(ip net.IP, options ValidateIPOptions) error {
 	for _, subnet := range options.AllowedIPRanges {
 		if subnet.Contains(ip) {
@@ -521,11 +526,11 @@ func ValidateIP(ip net.IP, options ValidateIPOptions) error {
 		}
 	}
 
-	if options.PublicIPOnly && (ip.IsPrivate() ||
-		!ip.IsGlobalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		cgNATSubnet.Contains(ip)) {
-		return ErrBlockedIP
+	if options.PublicIPOnly {
+		addr, ok := netip.AddrFromSlice(ip)
+		if !ok || !isPublicIP(addr) {
+			return ErrBlockedIP
+		}
 	}
 
 	for _, subnet := range options.BlockedIPRanges {

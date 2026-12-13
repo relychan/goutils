@@ -22,11 +22,11 @@ goutils/
 ├── error.go               # Sentinel errors, CatchWarnErrorFunc, HTTPErrorWithExtensions
 ├── file.go                # ReadJSONOrYAMLFile, ReadMultiFromJSONOrYAMLFile, FileReaderFromPath, DownloadFile* options
 ├── format.go              # ToString, FormatScalar, FormatScalarReflection, NullStr
-├── http.go                # Doer interface, ExtractHeaders, CloseResponse (with body drain)
+├── http.go                # Doer interface, ExtractHeaders, CloseResponse (with body drain), NewIPValidationTransport
 ├── json.go                # LoadMultiJSONDocumentStream
 ├── map.go                 # GetSortedKeys, ToAnyMap
 ├── mapstructure.go        # Decode*/As* helpers converting any/reflect values to strings, numbers, booleans, slices
-├── network.go             # ParseSubnet, CG-NAT subnet
+├── network.go             # ParseSubnet, non-public IP ranges, NewIPValidationDialer
 ├── regexp.go              # RegexpMatcher (text/JSON marshalable regexp)
 ├── slice.go               # Generic slice utilities (Map, EqualSlice, ToAnySlice, ToNumberSlice, etc.)
 ├── slug.go                # Slug type and validation
@@ -81,7 +81,9 @@ go test -run TestFunctionName ./...
 - Equality helpers take an `omitZero` flag that treats zero values as equal to absent ones.
 
 ### File/URL Reading (`file.go`)
-- `FileReaderFromPath` supports local filesystem paths and HTTP/HTTPS URLs; download behavior is configured with `DownloadFile*` options (HTTP client, allowed/blocked hosts, include/exclude paths).
+- `FileReaderFromPath` supports local filesystem paths and HTTP/HTTPS URLs; download behavior is configured with `DownloadFile*` options (HTTP client, allowed/blocked hosts, include/exclude paths, `DownloadFileWithValidateIPOptions`, `DownloadFileWithMaxSize`). All limits and IP checks are opt-in; there is no default timeout or max size.
+- URL rules are checked before the request and, when the client is an `*http.Client`, on every redirect (through a copied client with a wrapped `CheckRedirect`). The extension comes from the URL path, ignoring query and fragment.
+- `DownloadFileWithMaxSize` applies to URLs and local files; exceeding it returns `ErrFileTooLarge`.
 - `ReadJSONOrYAMLFile[T]` decodes a single document; `ReadMultiFromJSONOrYAMLFile[T]` decodes multiple documents.
 - Supported extensions: `.json`, `.yaml`, `.yml`.
 
@@ -91,9 +93,10 @@ go test -run TestFunctionName ./...
 - `AllowedHosts` / `BlockedHosts` rules (also used by `DownloadFileWith*Hosts`) match the hostname lowercased and without a trailing dot: a plain host/IP (optional `:port`) matches exactly, `*.example.com` matches subdomains only, and anything else is a case-insensitive regexp used as written (not implicitly anchored). Blocked rules take precedence. Never fall back to substring matching.
 - `ValidateIPOrDomain` resolves domains before checking; `ValidateIP` checks a single IP with these rules, in order:
   1. An IP in `AllowedIPRanges` is always allowed.
-  2. With `PublicIPOnly`, private, non-global-unicast, link-local multicast and CG-NAT (100.64.0.0/10) IPs are blocked.
+  2. With `PublicIPOnly`, every IP that is not publicly routable is blocked (`isPublicIP` in `network.go`): private, loopback, link-local, multicast, unspecified, plus the special-purpose ranges in `nonPublicPrefixes` (CG-NAT, documentation, benchmarking, reserved, Teredo, ...). IPv4 addresses embedded in IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses are checked as IPv4.
   3. An IP in `BlockedIPRanges` is blocked.
   4. If `AllowedIPRanges` is set, every other IP is blocked.
+- `ValidateIPOrDomain` checks the IPs at validation time only, so it is open to DNS rebinding. `NewIPValidationDialer` (`network.go`) and `NewIPValidationTransport` (`http.go`) validate the IP actually connected to; the transport disables proxies and custom dialers so they cannot bypass the check.
 - `ValidateURLPath` rejects absolute paths; `AppendURL` appends a path (with optional `?query` and `#fragment`) to a `*url.URL` in place.
 
 ### Duration (`duration.go`)
