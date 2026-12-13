@@ -16,9 +16,11 @@ package goutils
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/relychan/goutils/httperror"
 )
@@ -28,6 +30,42 @@ type Doer interface {
 	// Do sends an HTTP request and returns an HTTP response, following policy
 	// (such as redirects, cookies, auth) as configured on the client.
 	Do(req *http.Request) (*http.Response, error)
+}
+
+// NewIPValidationTransport returns a clone of the transport whose connections are validated
+// with [ValidateIP], using a dialer from [NewIPValidationDialer]. If transport is nil,
+// a clone of [http.DefaultTransport] is used.
+//
+// To keep the validation effective, the returned transport does not use a proxy,
+// because the dialer would validate the proxy IP instead of the target IP,
+// and custom DialContext / DialTLSContext functions of the transport are replaced.
+func NewIPValidationTransport(
+	transport *http.Transport,
+	options ValidateIPOptions,
+) *http.Transport {
+	var result *http.Transport
+
+	if transport != nil {
+		result = transport.Clone()
+	} else if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+		result = defaultTransport.Clone()
+	} else {
+		result = &http.Transport{}
+	}
+
+	dialer := NewIPValidationDialer(&net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}, options)
+
+	result.Proxy = nil
+	result.OnProxyConnectResponse = nil
+	result.DialContext = dialer.DialContext
+	result.Dial = nil //nolint:staticcheck
+	result.DialTLSContext = nil
+	result.DialTLS = nil //nolint:staticcheck
+
+	return result
 }
 
 // ExtractHeaders converts the http.Header to string map with lowercase header names.

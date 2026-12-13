@@ -17,11 +17,14 @@ package goutils
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/relychan/goutils/httperror"
@@ -251,9 +254,13 @@ func TestReadJSONOrYAMLFile_URL(t *testing.T) {
 		}))
 		defer server.Close()
 
-		_, err := ReadJSONOrYAMLFile[map[string]string](context.Background(), server.URL+"/invalid.json")
+		result, err := ReadJSONOrYAMLFile[map[string]string](context.Background(), server.URL+"/invalid.json")
 		if err == nil {
 			t.Fatal("expected error for invalid JSON")
+		}
+
+		if result != nil {
+			t.Errorf("expected nil result on error, got: %v", result)
 		}
 	})
 
@@ -390,7 +397,7 @@ features:
 		}
 	})
 
-	t.Run("url_with_query_parameters_limitation", func(t *testing.T) {
+	t.Run("url_with_query_parameters", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -398,12 +405,28 @@ features:
 		}))
 		defer server.Close()
 
-		// Note: This is a known limitation - filepath.Ext() includes query parameters
-		// in the extension, so "config.json?version=v1" has extension ".json?version=v1"
-		// which doesn't match ".json"
-		_, err := ReadJSONOrYAMLFile[map[string]string](context.Background(), server.URL+"/config.json?version=v1")
+		// The extension is taken from the URL path, without the query and fragment.
+		result, err := ReadJSONOrYAMLFile[map[string]string](
+			context.Background(),
+			server.URL+"/config.json?version=v1#top",
+		)
+		if err != nil {
+			t.Fatalf("expected nil error, got: %s", err)
+		}
+
+		if (*result)["status"] != "ok" {
+			t.Errorf("expected status ok, got: %v", *result)
+		}
+	})
+
+	t.Run("url_with_query_parameters_unsupported_extension", func(t *testing.T) {
+		_, err := ReadJSONOrYAMLFile[map[string]string](
+			context.Background(),
+			"https://example.com/config.txt?format=.json",
+			DownloadFileWithHTTPClient(&staticDoer{body: `{"status": "ok"}`}),
+		)
 		if !errors.Is(err, errUnsupportedFilePathExtension) {
-			t.Fatalf("expected unsupported extension error due to query params, got: %s", err)
+			t.Fatalf("expected unsupported extension error, got: %v", err)
 		}
 	})
 
@@ -980,6 +1003,350 @@ func TestFileReaderFromPath_IncludeExcludePaths(t *testing.T) {
 	})
 }
 
+// staticDoer responds every request with status 200 and the body, without a content length.
+type staticDoer struct {
+	body  string
+	calls int
+}
+
+func (d *staticDoer) Do(req *http.Request) (*http.Response, error) {
+	d.calls++
+
+	return &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: -1,
+		Body:          io.NopCloser(strings.NewReader(d.body)),
+		Request:       req,
+	}, nil
+}
+
+func newRedirectServer(t *testing.T, location string) *httptest.Server {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/config.json" {
+			http.Redirect(w, r, location, http.StatusFound)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status": "ok"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	return server
+}
+
+func TestFileReaderFromPath_Redirects(t *testing.T) {
+	t.Run("redirect_to_disallowed_host", func(t *testing.T) {
+		server := newRedirectServer(t, "http://internal.example.com/config.json")
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			server.URL+"/config.json",
+			DownloadFileWithHTTPClient(&http.Client{}),
+			DownloadFileWithAllowedHosts([]string{"127.0.0.1"}),
+		)
+		if err == nil || !strings.Contains(err.Error(), "Hostname is not allowed") {
+			t.Fatalf("expected host not allowed error, got: %v", err)
+		}
+	})
+
+	t.Run("redirect_to_blocked_host", func(t *testing.T) {
+		server := newRedirectServer(t, "http://metadata.google.internal/config.json")
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			server.URL+"/config.json",
+			DownloadFileWithBlockedHosts([]string{"*.internal"}),
+		)
+		if err == nil || !strings.Contains(err.Error(), "Hostname is blocked") {
+			t.Fatalf("expected host blocked error, got: %v", err)
+		}
+	})
+
+	t.Run("redirect_to_excluded_path", func(t *testing.T) {
+		server := newRedirectServer(t, "/secret.json")
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			server.URL+"/config.json",
+			DownloadFileExcludingPaths([]string{"/secret.json"}),
+		)
+		if !errors.Is(err, errDisallowedFilePath) {
+			t.Fatalf("expected disallowed file path error, got: %v", err)
+		}
+	})
+
+	t.Run("redirect_to_blocked_ip", func(t *testing.T) {
+		server := newRedirectServer(t, "http://169.254.169.254/latest/meta-data.json")
+		_, subnet, _ := net.ParseCIDR("127.0.0.1/32")
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			server.URL+"/config.json",
+			DownloadFileWithValidateIPOptions(ValidateIPOptions{
+				PublicIPOnly:    true,
+				AllowedIPRanges: []*net.IPNet{subnet},
+			}),
+		)
+		if !errors.Is(err, ErrBlockedIP) {
+			t.Fatalf("expected ErrBlockedIP, got: %v", err)
+		}
+	})
+
+	t.Run("allowed_redirect", func(t *testing.T) {
+		server := newRedirectServer(t, "/other.json")
+
+		result, err := ReadJSONOrYAMLFile[map[string]string](
+			context.Background(),
+			server.URL+"/config.json",
+			DownloadFileWithAllowedHosts([]string{"127.0.0.1"}),
+			DownloadFileIncludingPaths([]string{"/*.json"}),
+		)
+		if err != nil {
+			t.Fatalf("expected nil error, got: %v", err)
+		}
+
+		if (*result)["status"] != "ok" {
+			t.Errorf("expected status ok, got: %v", *result)
+		}
+	})
+
+	t.Run("chains_existing_check_redirect", func(t *testing.T) {
+		server := newRedirectServer(t, "/other.json")
+		errNoRedirect := errors.New("no redirect")
+		client := &http.Client{
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return errNoRedirect
+			},
+		}
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			server.URL+"/config.json",
+			DownloadFileWithHTTPClient(client),
+			DownloadFileWithAllowedHosts([]string{"127.0.0.1"}),
+		)
+		if !errors.Is(err, errNoRedirect) {
+			t.Fatalf("expected the existing CheckRedirect error, got: %v", err)
+		}
+	})
+
+	t.Run("too_many_redirects", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, r.URL.Path, http.StatusFound)
+		}))
+		defer server.Close()
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			server.URL+"/config.json",
+			DownloadFileWithAllowedHosts([]string{"127.0.0.1"}),
+		)
+		if !errors.Is(err, errTooManyRedirects) {
+			t.Fatalf("expected too many redirects error, got: %v", err)
+		}
+	})
+}
+
+func TestFileReaderFromPath_ValidateIPOptions(t *testing.T) {
+	t.Run("blocked_ip_before_request", func(t *testing.T) {
+		client := &mockDoer{}
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			"http://127.0.0.1/config.json",
+			DownloadFileWithHTTPClient(client),
+			DownloadFileWithValidateIPOptions(ValidateIPOptions{PublicIPOnly: true}),
+		)
+		if !errors.Is(err, ErrBlockedIP) {
+			t.Fatalf("expected ErrBlockedIP, got: %v", err)
+		}
+
+		if client.calls != 0 {
+			t.Fatalf("expected no HTTP request, got %d", client.calls)
+		}
+	})
+
+	t.Run("custom_lookup_ip", func(t *testing.T) {
+		client := &mockDoer{}
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			"https://rebind.example.com/config.json",
+			DownloadFileWithHTTPClient(client),
+			DownloadFileWithValidateIPOptions(ValidateIPOptions{
+				PublicIPOnly: true,
+				LookupIP: func(_ context.Context, _ string) ([]net.IP, error) {
+					return []net.IP{net.ParseIP("10.0.0.1")}, nil
+				},
+			}),
+		)
+		if !errors.Is(err, ErrBlockedIP) {
+			t.Fatalf("expected ErrBlockedIP, got: %v", err)
+		}
+
+		if client.calls != 0 {
+			t.Fatalf("expected no HTTP request, got %d", client.calls)
+		}
+	})
+
+	t.Run("public_ip_passes", func(t *testing.T) {
+		client := &staticDoer{body: `{"status": "ok"}`}
+
+		result, err := ReadJSONOrYAMLFile[map[string]string](
+			context.Background(),
+			"https://public.example.com/config.json",
+			DownloadFileWithHTTPClient(client),
+			DownloadFileWithValidateIPOptions(ValidateIPOptions{
+				PublicIPOnly: true,
+				LookupIP: func(_ context.Context, _ string) ([]net.IP, error) {
+					return []net.IP{net.ParseIP("8.8.8.8")}, nil
+				},
+			}),
+		)
+		if err != nil {
+			t.Fatalf("expected nil error, got: %v", err)
+		}
+
+		if (*result)["status"] != "ok" || client.calls != 1 {
+			t.Errorf(
+				"expected status ok with 1 request, got: %v, %d requests",
+				*result,
+				client.calls,
+			)
+		}
+	})
+}
+
+func TestFileReaderFromPath_MaxSize(t *testing.T) {
+	body := `{"status": "ok"}`
+
+	t.Run("content_length_exceeds_max_size", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			server.URL+"/config.json",
+			DownloadFileWithMaxSize(int64(len(body)-1)),
+		)
+		if !errors.Is(err, ErrFileTooLarge) {
+			t.Fatalf("expected ErrFileTooLarge, got: %v", err)
+		}
+	})
+
+	t.Run("streamed_body_exceeds_max_size", func(t *testing.T) {
+		_, err := ReadJSONOrYAMLFile[map[string]string](
+			context.Background(),
+			"https://example.com/config.json",
+			DownloadFileWithHTTPClient(&staticDoer{body: body}),
+			DownloadFileWithMaxSize(int64(len(body)-1)),
+		)
+		if !errors.Is(err, ErrFileTooLarge) {
+			t.Fatalf("expected ErrFileTooLarge, got: %v", err)
+		}
+	})
+
+	t.Run("body_equals_max_size", func(t *testing.T) {
+		reader, _, err := FileReaderFromPath(
+			context.Background(),
+			"https://example.com/config.json",
+			DownloadFileWithHTTPClient(&staticDoer{body: body}),
+			DownloadFileWithMaxSize(int64(len(body))),
+		)
+		if err != nil {
+			t.Fatalf("expected nil error, got: %v", err)
+		}
+		defer reader.Close()
+
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			t.Fatalf("expected nil error, got: %v", err)
+		}
+
+		if string(content) != body {
+			t.Errorf("expected %q, got %q", body, content)
+		}
+	})
+
+	t.Run("local_file_exceeds_max_size", func(t *testing.T) {
+		reader, _, err := FileReaderFromPath(
+			context.Background(),
+			"testdata/config.json",
+			DownloadFileWithMaxSize(5),
+		)
+		if err != nil {
+			t.Fatalf("expected nil error, got: %v", err)
+		}
+		defer reader.Close()
+
+		content, err := io.ReadAll(reader)
+		if !errors.Is(err, ErrFileTooLarge) {
+			t.Fatalf("expected ErrFileTooLarge, got: %v", err)
+		}
+
+		if len(content) != 5 {
+			t.Errorf("expected 5 bytes read before the error, got %d", len(content))
+		}
+	})
+
+	t.Run("zero_means_no_limit", func(t *testing.T) {
+		_, err := ReadJSONOrYAMLFile[map[string]string](
+			context.Background(),
+			"https://example.com/config.json",
+			DownloadFileWithHTTPClient(&staticDoer{body: body}),
+			DownloadFileWithMaxSize(0),
+		)
+		if err != nil {
+			t.Fatalf("expected nil error, got: %v", err)
+		}
+	})
+}
+
+func TestMaxSizeReadCloser(t *testing.T) {
+	reader := limitReadCloser(io.NopCloser(strings.NewReader("abcdef")), 4)
+
+	buf := make([]byte, 2)
+
+	n, err := reader.Read(buf)
+	if n != 2 || err != nil {
+		t.Fatalf("expected 2 bytes and nil error, got %d, %v", n, err)
+	}
+
+	buf = make([]byte, 10)
+
+	n, err = reader.Read(buf)
+	if n != 2 || !errors.Is(err, ErrFileTooLarge) || string(buf[:n]) != "cd" {
+		t.Fatalf("expected 2 bytes and ErrFileTooLarge, got %d, %q, %v", n, buf[:n], err)
+	}
+
+	n, err = reader.Read(buf)
+	if n != 0 || !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("expected the error to persist, got %d, %v", n, err)
+	}
+
+	n, err = reader.Read(nil)
+	if n != 0 || !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("expected the error to persist for empty reads, got %d, %v", n, err)
+	}
+}
+
+// mockDoer counts requests and fails each one, to assert that no request is sent.
+type mockDoer struct {
+	calls int
+}
+
+func (m *mockDoer) Do(_ *http.Request) (*http.Response, error) {
+	m.calls++
+
+	return nil, errors.New("unexpected HTTP request")
+}
+
 func TestFileReaderFromPath_AllowedBlockedHosts(t *testing.T) {
 	t.Run("allowed_host_passes", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1062,6 +1429,24 @@ func TestFileReaderFromPath_AllowedBlockedHosts(t *testing.T) {
 		)
 		if err == nil {
 			t.Fatal("expected error: blocked host should take precedence")
+		}
+	})
+
+	t.Run("allowed_host_rejects_substring_match", func(t *testing.T) {
+		client := &mockDoer{}
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			"https://example.com.evil.net/config.json",
+			DownloadFileWithHTTPClient(client),
+			DownloadFileWithAllowedHosts([]string{"example.com"}),
+		)
+		if err == nil || !strings.Contains(err.Error(), "Hostname is not allowed") {
+			t.Fatalf("expected host not allowed error, got: %v", err)
+		}
+
+		if client.calls != 0 {
+			t.Fatalf("expected no HTTP request, got %d", client.calls)
 		}
 	})
 

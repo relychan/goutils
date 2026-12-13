@@ -344,7 +344,14 @@ func NewHTTPValidationError(errors ...ValidationError) *HTTPError {
 	}
 }
 
+const truncatedSuffix = "... (truncated)"
+
 // NewHTTPErrorFromResponse creates an [HTTPError] from an HTTP response.
+// The detail is the response body, truncated to [MaxPostCloseReadBytes] bytes
+// with a "... (truncated)" suffix if it is longer. The response body is closed.
+//
+// The body comes from the remote server as is: do not forward the error to
+// untrusted clients if the body may contain internal details.
 func NewHTTPErrorFromResponse(resp *http.Response) *HTTPError {
 	if resp == nil {
 		return NewServerError()
@@ -381,7 +388,11 @@ func NewHTTPErrorFromResponse(resp *http.Response) *HTTPError {
 		_ = resp.Body.Close() //nolint:errcheck
 
 		if err == nil {
-			respError.Detail = string(bodyBytes)
+			if int64(len(bodyBytes)) > MaxPostCloseReadBytes {
+				respError.Detail = string(bodyBytes[:MaxPostCloseReadBytes]) + truncatedSuffix
+			} else {
+				respError.Detail = string(bodyBytes)
+			}
 		}
 	}
 

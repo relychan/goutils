@@ -426,3 +426,40 @@ func TestDurationAbs(t *testing.T) {
 		}
 	}
 }
+
+func TestDuration_UnmarshalJSON_Escapes(t *testing.T) {
+	cases := []struct {
+		in  string
+		out time.Duration
+	}{
+		{in: `"\u0031h"`, out: time.Hour},
+		{in: `"1\u0068"`, out: time.Hour},
+		{in: `"1d\u0032h"`, out: 26 * time.Hour},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.in, func(t *testing.T) {
+			var d Duration
+
+			err := json.Unmarshal([]byte(tc.in), &d)
+			if err != nil {
+				t.Fatalf("expected nil error, got: %v", err)
+			}
+
+			if time.Duration(d) != tc.out {
+				t.Errorf("expected %s, got %s", tc.out, time.Duration(d))
+			}
+		})
+	}
+
+	for _, in := range []string{`"\u0031x"`, `"\x"`, `"1h`, `1h"`, `"1h\"`} {
+		t.Run("invalid_"+in, func(t *testing.T) {
+			var d Duration
+
+			err := d.UnmarshalJSON([]byte(in))
+			if err == nil {
+				t.Errorf("expected error for %s, got %s", in, time.Duration(d))
+			}
+		})
+	}
+}

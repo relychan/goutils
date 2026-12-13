@@ -2,18 +2,27 @@ name: Unit tests
 
 on:
   push:
+    branches:
+      - main
+  pull_request:
 
 permissions:
   contents: read
-  
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel superseded runs on pull requests, but let every run on main finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     name: Lint and test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+        uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: ./go.mod
       - name: Format
@@ -21,8 +30,27 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Lint
-        uses: golangci/golangci-lint-action@v8
-        with:
-          version: latest
+        uses: golangci/golangci-lint-action@v9
       - name: Test
-        run: go test -v ./...
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+      - name: Coverage summary
+        run: |
+          {
+            echo '### Coverage'
+            echo '```'
+            go tool cover -func=coverage.out | tail -n 1
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  vulncheck:
+    name: Vulnerability check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ./go.mod
+      - name: Govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -31,7 +32,11 @@ import (
 	"github.com/relychan/goutils/httperror"
 )
 
+// ErrFileTooLarge occurs when the file content exceeds the max size set by [DownloadFileWithMaxSize].
+var ErrFileTooLarge = errors.New("file is too large")
+
 var (
+	errTooManyRedirects             = errors.New("stopped after 10 redirects")
 	errFilePathRequired             = errors.New("file path is required")
 	errInvalidFilePath              = errors.New("invalid file path")
 	errDisallowedFilePath           = errors.New("file path is not allowed to read")
@@ -58,10 +63,14 @@ func ReadJSONOrYAMLFile[T any](
 		var result T
 
 		err = json.NewDecoder(file).Decode(&result)
-		// Ensure the reader read all data.
-		_, _ = io.Copy(io.Discard, file) //nolint:errcheck
+		// Drain the remaining data, up to a limit, so the HTTP connection can be reused.
+		_, _ = io.CopyN(io.Discard, file, httperror.MaxPostCloseReadBytes) //nolint:errcheck
 
-		return &result, err
+		if err != nil {
+			return nil, err
+		}
+
+		return &result, nil
 	case ".yaml", ".yml":
 		var result T
 
@@ -75,8 +84,8 @@ func ReadJSONOrYAMLFile[T any](
 			return nil, err
 		}
 
-		// Ensure the reader read all data.
-		_, _ = io.Copy(io.Discard, file) //nolint:errcheck
+		// Drain the remaining data, up to a limit, so the HTTP connection can be reused.
+		_, _ = io.CopyN(io.Discard, file, httperror.MaxPostCloseReadBytes) //nolint:errcheck
 
 		return &result, nil
 	default:
@@ -113,10 +122,18 @@ func ReadMultiFromJSONOrYAMLFile[T any](
 // Supported URL schemes are "http" and "https". If the provided path parses as a URL
 // with one of these schemes, an HTTP GET request is issued using http.DefaultClient
 // without an explicit timeout configured. Callers that require timeouts or custom
-// HTTP behavior should arrange this outside of this helper.
+// HTTP behavior should set a client with [DownloadFileWithHTTPClient].
+//
+// Host, path and IP rules are checked against the URL before the request and, if the client
+// is an [*http.Client], against every redirect. Other [Doer] implementations must validate
+// redirects themselves. The IP rules of [DownloadFileWithValidateIPOptions] resolve the hostname
+// before the request; to protect against DNS rebinding as well, use a client whose transport
+// comes from [NewIPValidationTransport].
 //
 // For other schemes, or if the input does not represent an http/https URL, the value
-// is treated as a filesystem path, cleaned with filepath.Clean, and opened via os.Open.
+// is treated as a filesystem path, made absolute with filepath.Abs, and opened via os.Open.
+//
+// With [DownloadFileWithMaxSize], reading more than the max size returns [ErrFileTooLarge].
 //
 // The caller is responsible for closing the returned io.ReadCloser when finished with it.
 func FileReaderFromPath(
@@ -167,7 +184,7 @@ func FileReaderFromPath(
 
 	ext := filepath.Ext(filePath)
 
-	return reader, strings.ToLower(ext), nil
+	return limitReadCloser(reader, defaultOptions.MaxSize), strings.ToLower(ext), nil
 }
 
 func fileReaderFromURL(
@@ -176,17 +193,7 @@ func fileReaderFromURL(
 	filePath string,
 	options *downloadFileOptions,
 ) (io.ReadCloser, string, error) {
-	if len(options.AllowedHosts) > 0 || len(options.BlockedHosts) > 0 {
-		err := validateHostWithOptions(fileURL.Host, fileURL.Hostname(), &ValidateHTTPURLOptions{
-			AllowedHosts: options.AllowedHosts,
-			BlockedHosts: options.BlockedHosts,
-		})
-		if err != nil {
-			return nil, "", err
-		}
-	}
-
-	err := validateFilePathRules(fileURL.Path, path.Match, options)
+	err := validateDownloadURL(ctx, fileURL, options)
 	if err != nil {
 		return nil, "", err
 	}
@@ -196,7 +203,8 @@ func fileReaderFromURL(
 		return nil, "", err
 	}
 
-	resp, err := options.HTTPClient.Do(req)
+	// The body is closed on error, or returned to the caller who must close it.
+	resp, err := downloadHTTPClient(options).Do(req) //nolint:bodyclose
 	if err != nil {
 		return nil, "", err
 	}
@@ -212,9 +220,127 @@ func fileReaderFromURL(
 		return nil, "", errFileNoContent
 	}
 
-	ext := strings.ToLower(filepath.Ext(filePath))
+	if options.MaxSize > 0 && resp.ContentLength > options.MaxSize {
+		CloseResponse(resp)
 
-	return resp.Body, ext, nil
+		return nil, "", fmt.Errorf("%w: limit is %d bytes", ErrFileTooLarge, options.MaxSize)
+	}
+
+	ext := strings.ToLower(path.Ext(fileURL.Path))
+
+	return limitReadCloser(resp.Body, options.MaxSize), ext, nil
+}
+
+// downloadHTTPClient returns the HTTP client of the options. If the client is an [*http.Client]
+// and URL rules are set, it returns a copy that validates every redirect against the rules.
+func downloadHTTPClient(options *downloadFileOptions) Doer {
+	httpClient, ok := options.HTTPClient.(*http.Client)
+	if !ok || httpClient == nil || !options.hasURLRules() {
+		return options.HTTPClient
+	}
+
+	client := *httpClient
+	next := client.CheckRedirect
+
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		err := validateDownloadURL(req.Context(), req.URL, options)
+		if err != nil {
+			return err
+		}
+
+		if next != nil {
+			return next(req, via)
+		}
+
+		// Same as the default policy of http.Client.
+		if len(via) >= 10 {
+			return errTooManyRedirects
+		}
+
+		return nil
+	}
+
+	return &client
+}
+
+// validateDownloadURL validates the URL against the host, path and IP rules of the options.
+func validateDownloadURL(
+	ctx context.Context,
+	fileURL *url.URL,
+	options *downloadFileOptions,
+) error {
+	if len(options.AllowedHosts) > 0 || len(options.BlockedHosts) > 0 {
+		err := validateHostWithOptions(fileURL.Host, fileURL.Hostname(), &ValidateHTTPURLOptions{
+			AllowedHosts: options.AllowedHosts,
+			BlockedHosts: options.BlockedHosts,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	err := validateFilePathRules(fileURL.Path, path.Match, options)
+	if err != nil {
+		return err
+	}
+
+	if options.IPOptions != nil {
+		return ValidateIPOrDomain(ctx, fileURL.Hostname(), *options.IPOptions)
+	}
+
+	return nil
+}
+
+// limitReadCloser wraps the reader to return [ErrFileTooLarge] after reading more than maxSize bytes.
+// If maxSize is not positive, the reader is returned as is.
+func limitReadCloser(reader io.ReadCloser, maxSize int64) io.ReadCloser {
+	if maxSize <= 0 {
+		return reader
+	}
+
+	return &maxSizeReadCloser{
+		ReadCloser: reader,
+		limit:      maxSize,
+		remaining:  maxSize,
+	}
+}
+
+type maxSizeReadCloser struct {
+	io.ReadCloser
+
+	limit     int64
+	remaining int64
+	err       error
+}
+
+// Read implements io.Reader.
+func (r *maxSizeReadCloser) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+
+	if len(p) == 0 {
+		return 0, nil
+	}
+
+	// Read one more byte than remaining to detect if the content exceeds the limit.
+	if int64(len(p))-1 > r.remaining {
+		p = p[:r.remaining+1]
+	}
+
+	n, err := r.ReadCloser.Read(p)
+	if int64(n) <= r.remaining {
+		r.remaining -= int64(n)
+		r.err = err
+
+		return n, err
+	}
+
+	n = int(r.remaining)
+	r.remaining = 0
+	r.err = fmt.Errorf("%w: limit is %d bytes", ErrFileTooLarge, r.limit)
+
+	return n, r.err
 }
 
 func validateFilePath(filePath string) error {
@@ -310,6 +436,14 @@ type downloadFileOptions struct {
 	ExcludePaths []string
 	AllowedHosts []string
 	BlockedHosts []string
+	IPOptions    *ValidateIPOptions
+	MaxSize      int64
+}
+
+func (o *downloadFileOptions) hasURLRules() bool {
+	return len(o.AllowedHosts) > 0 || len(o.BlockedHosts) > 0 ||
+		len(o.IncludePaths) > 0 || len(o.ExcludePaths) > 0 ||
+		o.IPOptions != nil
 }
 
 // DownloadFileOption abstracts a function to configure options for loading files.
@@ -341,6 +475,7 @@ func DownloadFileExcludingPaths(paths []string) DownloadFileOption {
 }
 
 // DownloadFileWithAllowedHosts creates an option to set a list of allowed hosts for URL.
+// See [ValidateHTTPURLOptions] for the rule syntax.
 func DownloadFileWithAllowedHosts(hosts []string) DownloadFileOption {
 	return func(opts *downloadFileOptions) {
 		opts.AllowedHosts = hosts
@@ -348,8 +483,27 @@ func DownloadFileWithAllowedHosts(hosts []string) DownloadFileOption {
 }
 
 // DownloadFileWithBlockedHosts creates an option to set a list of blocked hosts for URL.
+// See [ValidateHTTPURLOptions] for the rule syntax.
 func DownloadFileWithBlockedHosts(hosts []string) DownloadFileOption {
 	return func(opts *downloadFileOptions) {
 		opts.BlockedHosts = hosts
+	}
+}
+
+// DownloadFileWithValidateIPOptions creates an option to validate the IPs of the URL hostname
+// with [ValidateIPOrDomain], before the request and on every redirect.
+// It does not protect against DNS rebinding: see [FileReaderFromPath].
+func DownloadFileWithValidateIPOptions(options ValidateIPOptions) DownloadFileOption {
+	return func(opts *downloadFileOptions) {
+		opts.IPOptions = &options
+	}
+}
+
+// DownloadFileWithMaxSize creates an option to set the max size in bytes of the file content,
+// for both URLs and local files. Reading more than the max size returns [ErrFileTooLarge].
+// A size of zero or less means no limit, which is the default.
+func DownloadFileWithMaxSize(size int64) DownloadFileOption {
+	return func(opts *downloadFileOptions) {
+		opts.MaxSize = size
 	}
 }

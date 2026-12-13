@@ -250,14 +250,19 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 
-	// Properly unescape a JSON string.
 	if len(data) < 2 || data[0] != '"' || data[len(data)-1] != '"' {
 		return fmt.Errorf("Duration.UnmarshalJSON: %w", errInvalidJSONString)
 	}
 
-	data = data[len(`"`) : len(data)-len(`"`)]
+	// Decode the JSON string to unescape it, e.g. "1h" is "1h".
+	var raw string
 
-	dur, err := ParseDuration(string(data))
+	err := json.Unmarshal(data, &raw)
+	if err != nil {
+		return fmt.Errorf("Duration.UnmarshalJSON: %w", err)
+	}
+
+	dur, err := ParseDuration(raw)
 	if err != nil {
 		return err
 	}
