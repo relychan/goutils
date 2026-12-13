@@ -49,6 +49,34 @@ func TestSliceEqualSorted(t *testing.T) {
 	if EqualSliceSorted([]int{0, 1, 2}, []int{0, 2, 3}) {
 		t.Fatalf("expected not equal")
 	}
+
+	// The inputs must not be modified.
+	sliceA := []int{3, 1, 2}
+	sliceB := []int{2, 3, 1}
+
+	if !EqualSliceSorted(sliceA, sliceB) {
+		t.Fatalf("expected equal")
+	}
+
+	if !reflect.DeepEqual(sliceA, []int{3, 1, 2}) || !reflect.DeepEqual(sliceB, []int{2, 3, 1}) {
+		t.Fatalf("expected inputs not to be modified, got: %v, %v", sliceA, sliceB)
+	}
+}
+
+func TestEqualSlice_SameBackingArray(t *testing.T) {
+	values := []int{1, 2, 3, 4}
+
+	if EqualSlice(values[:2], values[:3], false) {
+		t.Error("expected slices with different lengths not to be equal")
+	}
+
+	if EqualSlice(values[:3], values[:2], true) {
+		t.Error("expected slices with different lengths not to be equal with omitZero")
+	}
+
+	if !EqualSlice(values[:2], values[:2], false) {
+		t.Error("expected the same slice to be equal")
+	}
 }
 
 func TestMapSlice(t *testing.T) {

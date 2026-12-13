@@ -66,7 +66,11 @@ func ReadJSONOrYAMLFile[T any](
 		// Drain the remaining data, up to a limit, so the HTTP connection can be reused.
 		_, _ = io.CopyN(io.Discard, file, httperror.MaxPostCloseReadBytes) //nolint:errcheck
 
-		return &result, err
+		if err != nil {
+			return nil, err
+		}
+
+		return &result, nil
 	case ".yaml", ".yml":
 		var result T
 

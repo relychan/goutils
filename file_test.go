@@ -254,9 +254,13 @@ func TestReadJSONOrYAMLFile_URL(t *testing.T) {
 		}))
 		defer server.Close()
 
-		_, err := ReadJSONOrYAMLFile[map[string]string](context.Background(), server.URL+"/invalid.json")
+		result, err := ReadJSONOrYAMLFile[map[string]string](context.Background(), server.URL+"/invalid.json")
 		if err == nil {
 			t.Fatal("expected error for invalid JSON")
+		}
+
+		if result != nil {
+			t.Errorf("expected nil result on error, got: %v", result)
 		}
 	})
 

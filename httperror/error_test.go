@@ -15,6 +15,9 @@
 package httperror
 
 import (
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -191,4 +194,48 @@ func TestHTTPError_Error(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewHTTPErrorFromResponse(t *testing.T) {
+	newResponse := func(status int, body string) *http.Response {
+		return &http.Response{
+			StatusCode: status,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+
+	t.Run("nil_response", func(t *testing.T) {
+		err := NewHTTPErrorFromResponse(nil)
+		if err.Status != http.StatusInternalServerError {
+			t.Errorf("expected status 500, got %d", err.Status)
+		}
+	})
+
+	t.Run("small_body", func(t *testing.T) {
+		err := NewHTTPErrorFromResponse(newResponse(http.StatusNotFound, "not here"))
+		if err.Status != http.StatusNotFound || err.Detail != "not here" {
+			t.Errorf("expected status 404 with the body as detail, got %d, %q", err.Status, err.Detail)
+		}
+	})
+
+	t.Run("body_at_limit", func(t *testing.T) {
+		body := strings.Repeat("a", int(MaxPostCloseReadBytes))
+
+		err := NewHTTPErrorFromResponse(newResponse(http.StatusBadGateway, body))
+		if err.Detail != body {
+			t.Errorf("expected the full body, got %d bytes", len(err.Detail))
+		}
+	})
+
+	t.Run("body_over_limit_is_truncated", func(t *testing.T) {
+		body := strings.Repeat("a", int(MaxPostCloseReadBytes)+10)
+
+		err := NewHTTPErrorFromResponse(newResponse(http.StatusBadGateway, body))
+
+		want := body[:MaxPostCloseReadBytes] + truncatedSuffix
+		if err.Detail != want {
+			t.Errorf("expected %d bytes with the truncated suffix, got %d bytes, suffix %q",
+				len(want), len(err.Detail), err.Detail[len(err.Detail)-20:])
+		}
+	})
 }

@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -251,8 +252,9 @@ func ValidateAbsoluteURL(s string) *httperror.ValidationError {
 // AllowedHosts and BlockedHosts rules are matched against the URL hostname and host (hostname:port),
 // both lowercased and without a trailing dot. A rule can be:
 //
-//   - A plain hostname or IP, with an optional port, e.g. "example.com" or "example.com:8443".
-//     It matches exactly, case-insensitively.
+//   - A plain hostname or IP, with an optional port, e.g. "example.com", "example.com:8443",
+//     "2606:4700::1" or "[2606:4700::1]:8443". It matches exactly, case-insensitively.
+//     IP addresses are compared in their canonical form.
 //   - A wildcard subdomain, e.g. "*.example.com". It matches any subdomain of example.com, but not example.com itself.
 //   - Any other string is a regular expression, matched case-insensitively.
 //     Regular expressions are not anchored implicitly: use ^ and $, e.g. "^api\.example\.com$".
@@ -475,7 +477,7 @@ func parseAndValidateURI(s string) (*url.URL, *httperror.ValidationError) {
 }
 
 func validateHostWithOptions(host, hostname string, options *ValidateHTTPURLOptions) error {
-	validatedError := ValidateHostname(hostname)
+	validatedError := validateHostnameOrIP(hostname)
 	if validatedError != nil {
 		return validatedError
 	}
@@ -519,6 +521,23 @@ func validateHostWithOptions(host, hostname string, options *ValidateHTTPURLOpti
 	}
 }
 
+// validateHostnameOrIP validates the hostname, which may also be an IP address without a zone.
+func validateHostnameOrIP(hostname string) *httperror.ValidationError {
+	addr, err := netip.ParseAddr(hostname)
+	if err != nil {
+		return ValidateHostname(hostname)
+	}
+
+	if addr.Zone() != "" {
+		return &httperror.ValidationError{
+			Code:   ErrCodeInvalidHostname,
+			Detail: "Invalid hostname; IPv6 zone is not allowed",
+		}
+	}
+
+	return nil
+}
+
 // matchHostRule checks if the normalized host or hostname matches the host rule.
 // See [ValidateHTTPURLOptions] for the rule syntax.
 func matchHostRule(rule, host, hostname string) (bool, error) {
@@ -533,7 +552,7 @@ func matchHostRule(rule, host, hostname string) (bool, error) {
 		return len(hostname) > len(suffix) && strings.HasSuffix(hostname, suffix), nil
 	}
 
-	if isHostLiteral(rule) {
+	if isHostLiteral(rule) || isIPv6HostPort(rule) {
 		rule = normalizeHost(rule)
 
 		return rule == hostname || rule == host, nil
@@ -563,19 +582,43 @@ func isHostLiteral(rule string) bool {
 	return true
 }
 
-// normalizeHostname lowercases the hostname and removes the trailing dot.
-func normalizeHostname(hostname string) string {
-	return strings.ToLower(strings.TrimSuffix(hostname, "."))
+// isIPv6HostPort reports whether the rule is an IPv6 address with a port, e.g. [::1]:8080.
+func isIPv6HostPort(rule string) bool {
+	if !strings.HasPrefix(rule, "[") {
+		return false
+	}
+
+	hostname, _, err := net.SplitHostPort(rule)
+	if err != nil {
+		return false
+	}
+
+	addr, err := netip.ParseAddr(hostname)
+
+	return err == nil && addr.Is6() && addr.Zone() == ""
 }
 
-// normalizeHost lowercases the host and removes the trailing dot of the hostname part.
+// normalizeHostname lowercases the hostname and removes the trailing dot.
+// IP addresses are converted to their canonical form.
+func normalizeHostname(hostname string) string {
+	hostname = strings.ToLower(strings.TrimSuffix(hostname, "."))
+
+	addr, err := netip.ParseAddr(hostname)
+	if err != nil {
+		return hostname
+	}
+
+	return addr.String()
+}
+
+// normalizeHost normalizes the hostname part of the host with [normalizeHostname], keeping the port.
 func normalizeHost(host string) string {
 	hostname, port, err := net.SplitHostPort(host)
-	if err != nil || strings.Contains(hostname, ":") {
+	if err != nil {
 		return normalizeHostname(host)
 	}
 
-	return normalizeHostname(hostname) + ":" + port
+	return net.JoinHostPort(normalizeHostname(hostname), port)
 }
 
 func validateURLScheme(uri *url.URL, allowedSchemes []string) error {

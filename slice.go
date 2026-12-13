@@ -77,13 +77,13 @@ func EqualSlice[T any](sliceA, sliceB []T, omitZero bool) bool {
 		return sliceA == nil && sliceB == nil
 	}
 
-	// if both slices have the same pointer, they should be considered equal.
-	if reflect.ValueOf(sliceA).UnsafePointer() == reflect.ValueOf(sliceB).UnsafePointer() {
-		return true
-	}
-
 	if len(sliceA) != len(sliceB) {
 		return false
+	}
+
+	// if both slices have the same pointer and length, they should be considered equal.
+	if reflect.ValueOf(sliceA).UnsafePointer() == reflect.ValueOf(sliceB).UnsafePointer() {
+		return true
 	}
 
 	for i, a := range sliceA {
@@ -125,7 +125,8 @@ func EqualSlicePtr[T Equaler[T]](sliceA, sliceB []*T) bool {
 	return true
 }
 
-// EqualSliceSorted checks if both slices's elements are matched with sorted order.
+// EqualSliceSorted checks if both slices have the same elements, regardless of their order.
+// The input slices are not modified.
 func EqualSliceSorted[T cmp.Ordered](sliceA, sliceB []T) bool {
 	if len(sliceA) != len(sliceB) {
 		return false
@@ -134,6 +135,9 @@ func EqualSliceSorted[T cmp.Ordered](sliceA, sliceB []T) bool {
 	if len(sliceA) == 0 {
 		return true
 	}
+
+	sliceA = slices.Clone(sliceA)
+	sliceB = slices.Clone(sliceB)
 
 	slices.Sort(sliceA)
 	slices.Sort(sliceB)

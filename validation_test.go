@@ -371,9 +371,93 @@ func TestValidateJSONPointer(t *testing.T) {
 		{"/~x", "~ followed by x"},
 	}
 	for _, tc := range invalid {
-		if err := ValidateJSONPointer(tc.input); err == nil {
+		err := ValidateJSONPointer(tc.input)
+		if err == nil {
 			t.Errorf("expected invalid for %q (%s), got nil", tc.input, tc.msg)
+
+			continue
 		}
+
+		if err.Code != ErrCodeInvalidJSONPointer {
+			t.Errorf("expected code %q for %q, got %q", ErrCodeInvalidJSONPointer, tc.input, err.Code)
+		}
+	}
+}
+
+func TestValidateURL_IPv6(t *testing.T) {
+	t.Run("ipv6_literal_without_rules", func(t *testing.T) {
+		u := &url.URL{Scheme: "https", Host: "[2606:4700::1111]:443"}
+
+		err := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{})
+		if err != nil {
+			t.Fatalf("expected nil error, got: %v", err)
+		}
+	})
+
+	t.Run("public_ipv6_literal", func(t *testing.T) {
+		u := &url.URL{Scheme: "https", Host: "[2606:4700::1111]"}
+
+		err := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{
+			PublicIPOnly: true,
+		})
+		if err != nil {
+			t.Fatalf("expected nil error, got: %v", err)
+		}
+	})
+
+	t.Run("private_ipv6_literal", func(t *testing.T) {
+		u := &url.URL{Scheme: "https", Host: "[::1]"}
+
+		err := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{
+			PublicIPOnly: true,
+		})
+		if !errors.Is(err, ErrBlockedIP) {
+			t.Fatalf("expected ErrBlockedIP, got: %v", err)
+		}
+	})
+
+	t.Run("ipv6_zone_rejected", func(t *testing.T) {
+		u := &url.URL{Scheme: "https", Host: "[fe80::1%25eth0]"}
+
+		err := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{})
+		if err == nil || !strings.Contains(err.Error(), "IPv6 zone is not allowed") {
+			t.Fatalf("expected IPv6 zone error, got: %v", err)
+		}
+	})
+
+	ruleCases := []struct {
+		Name    string
+		Host    string
+		Rule    string
+		Matched bool
+	}{
+		{Name: "exact", Host: "[2606:4700::1]", Rule: "2606:4700::1", Matched: true},
+		{Name: "canonical_form", Host: "[2606:4700:0:0::1]", Rule: "2606:4700::1", Matched: true},
+		{Name: "case_insensitive", Host: "[2606:4700::ABCD]", Rule: "2606:4700::abcd", Matched: true},
+		{Name: "rule_with_port", Host: "[2606:4700::1]:8443", Rule: "[2606:4700::1]:8443", Matched: true},
+		{Name: "rule_with_other_port", Host: "[2606:4700::1]:9443", Rule: "[2606:4700::1]:8443"},
+		{Name: "other_ip", Host: "[2606:4700::2]", Rule: "2606:4700::1"},
+		{Name: "no_substring_match", Host: "[2606:4700::11]", Rule: "2606:4700::1"},
+	}
+
+	for _, tc := range ruleCases {
+		t.Run("rule_"+tc.Name, func(t *testing.T) {
+			u := &url.URL{Scheme: "https", Host: tc.Host}
+
+			allowErr := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{
+				AllowedHosts: []string{tc.Rule},
+			})
+			if tc.Matched != (allowErr == nil) {
+				t.Errorf("allowed hosts: expected matched=%v, got error: %v", tc.Matched, allowErr)
+			}
+
+			blockErr := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{
+				BlockedHosts: []string{tc.Rule},
+			})
+			if tc.Matched != (blockErr != nil) {
+				t.Errorf("blocked hosts: expected matched=%v, got error: %v", tc.Matched, blockErr)
+			}
+		})
 	}
 }
 

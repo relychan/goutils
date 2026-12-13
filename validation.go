@@ -576,6 +576,7 @@ func validateJSONPointerToken(tok string) *httperror.ValidationError {
 		case ch >= '\x7F' && ch <= '\U0010FFFF':
 		default:
 			return &httperror.ValidationError{
+				Code:   ErrCodeInvalidJSONPointer,
 				Detail: "Invalid JSON pointer; invalid character " + string(ch),
 			}
 		}
@@ -583,6 +584,7 @@ func validateJSONPointerToken(tok string) *httperror.ValidationError {
 
 	if escape {
 		return &httperror.ValidationError{
+			Code:   ErrCodeInvalidJSONPointer,
 			Detail: "Invalid JSON pointer; ~ must be followed by 0 or 1",
 		}
 	}
