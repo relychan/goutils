@@ -45,17 +45,23 @@ goutils/
 
 ## Common Commands
 
-CI (`.github/workflows/test.yaml`) runs these; run them before finishing a change:
+CI (`.github/workflows/test.yaml`) runs these on pull requests and pushes to `main`; run them before finishing a change:
 
 ```bash
 gofmt -d -s .        # must produce no output
 go vet ./...
-golangci-lint run    # config in .golangci.yml (v2, nearly all linters enabled)
-go test ./...
+golangci-lint run    # config in .golangci.yml; CI pins the version (v2.16.0)
+go test -race ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+# Without golangci-lint installed, use the pinned version
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
 
 # Run a single test
 go test -run TestFunctionName ./...
 ```
+
+Do not run `golangci-lint fmt`: it also reformats test files, which `golangci-lint run` does not check.
 
 ## Key Patterns and Conventions
 
