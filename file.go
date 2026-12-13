@@ -341,6 +341,7 @@ func DownloadFileExcludingPaths(paths []string) DownloadFileOption {
 }
 
 // DownloadFileWithAllowedHosts creates an option to set a list of allowed hosts for URL.
+// See [ValidateHTTPURLOptions] for the rule syntax.
 func DownloadFileWithAllowedHosts(hosts []string) DownloadFileOption {
 	return func(opts *downloadFileOptions) {
 		opts.AllowedHosts = hosts
@@ -348,6 +349,7 @@ func DownloadFileWithAllowedHosts(hosts []string) DownloadFileOption {
 }
 
 // DownloadFileWithBlockedHosts creates an option to set a list of blocked hosts for URL.
+// See [ValidateHTTPURLOptions] for the rule syntax.
 func DownloadFileWithBlockedHosts(hosts []string) DownloadFileOption {
 	return func(opts *downloadFileOptions) {
 		opts.BlockedHosts = hosts

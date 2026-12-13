@@ -88,6 +88,7 @@ go test -run TestFunctionName ./...
 ### URL Parsing and SSRF Protection (`uri.go`, `validation.go`, `network.go`)
 - Parsing helpers: `ParseURL`, `ParseHTTPURL`, `ParseAbsoluteURL`, `ParseAbsoluteHTTPURL`, `ParseAbsoluteURI`, `ParseRelativeURI`, `ParseFilePathOrURL`, `ParseFilePathOrHTTPURL`, `SplitPathQueryFragment`.
 - `ValidateURLWithOptions` / `ParseAndValidateURLWithOptions` take `ValidateHTTPURLOptions`: `AllowedSchemes`, `AllowedHosts`, `BlockedHosts`, `PublicIPOnly`, `AllowedIPRanges`, `BlockedIPRanges`, and an optional `LookupIP` override (use it in tests to avoid real DNS).
+- `AllowedHosts` / `BlockedHosts` rules (also used by `DownloadFileWith*Hosts`) match the hostname lowercased and without a trailing dot: a plain host/IP (optional `:port`) matches exactly, `*.example.com` matches subdomains only, and anything else is a case-insensitive regexp used as written (not implicitly anchored). Blocked rules take precedence. Never fall back to substring matching.
 - `ValidateIPOrDomain` resolves domains before checking; `ValidateIP` checks a single IP with these rules, in order:
   1. An IP in `AllowedIPRanges` is always allowed.
   2. With `PublicIPOnly`, private, non-global-unicast, link-local multicast and CG-NAT (100.64.0.0/10) IPs are blocked.

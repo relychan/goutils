@@ -81,6 +81,85 @@ func TestValidateURL_AllowedHosts(t *testing.T) {
 	})
 }
 
+func TestValidateURL_HostRules(t *testing.T) {
+	testCases := []struct {
+		Name    string
+		URL     string
+		Rules   []string
+		Matched bool
+	}{
+		{Name: "exact", URL: "https://example.com/a", Rules: []string{"example.com"}, Matched: true},
+		{Name: "exact_with_port", URL: "https://example.com:8443/a", Rules: []string{"example.com"}, Matched: true},
+		{Name: "exact_case_insensitive_host", URL: "https://EXAMPLE.COM/a", Rules: []string{"example.com"}, Matched: true},
+		{Name: "exact_case_insensitive_rule", URL: "https://example.com/a", Rules: []string{"Example.COM"}, Matched: true},
+		{Name: "exact_trailing_dot_host", URL: "https://example.com./a", Rules: []string{"example.com"}, Matched: true},
+		{Name: "exact_trailing_dot_rule", URL: "https://example.com/a", Rules: []string{"example.com."}, Matched: true},
+		{Name: "exact_no_suffix_match", URL: "https://example.com.evil.net/a", Rules: []string{"example.com"}},
+		{Name: "exact_no_prefix_match", URL: "https://evilexample.com/a", Rules: []string{"example.com"}},
+		{Name: "exact_dot_is_not_wildcard", URL: "https://examplexcom/a", Rules: []string{"example.com"}},
+		{Name: "exact_no_subdomain_match", URL: "https://api.example.com/a", Rules: []string{"example.com"}},
+		{Name: "exact_ip", URL: "https://127.0.0.1/a", Rules: []string{"127.0.0.1"}, Matched: true},
+		{Name: "exact_ip_no_substring", URL: "https://127.0.0.10/a", Rules: []string{"127.0.0.1"}},
+		{Name: "host_with_port", URL: "https://example.com:8443/a", Rules: []string{"example.com:8443"}, Matched: true},
+		{Name: "host_with_other_port", URL: "https://example.com:9443/a", Rules: []string{"example.com:8443"}},
+		{Name: "host_with_port_trailing_dot", URL: "https://Example.com.:8443/a", Rules: []string{"example.com:8443"}, Matched: true},
+		{Name: "wildcard_subdomain", URL: "https://api.example.com/a", Rules: []string{"*.example.com"}, Matched: true},
+		{Name: "wildcard_nested_subdomain", URL: "https://a.b.example.com/a", Rules: []string{"*.example.com"}, Matched: true},
+		{Name: "wildcard_case_insensitive", URL: "https://API.Example.com./a", Rules: []string{"*.EXAMPLE.com"}, Matched: true},
+		{Name: "wildcard_no_apex", URL: "https://example.com/a", Rules: []string{"*.example.com"}},
+		{Name: "wildcard_no_prefix_match", URL: "https://evilexample.com/a", Rules: []string{"*.example.com"}},
+		{Name: "wildcard_no_suffix_match", URL: "https://api.example.com.evil.net/a", Rules: []string{"*.example.com"}},
+		{Name: "regex_anchored", URL: "https://api.example.com/a", Rules: []string{`^api\.example\.com$`}, Matched: true},
+		{Name: "regex_anchored_no_suffix_match", URL: "https://api.example.com.evil.net/a", Rules: []string{`^api\.example\.com$`}},
+		{Name: "regex_case_insensitive", URL: "https://API.EXAMPLE.COM/a", Rules: []string{`^api\.example\.com$`}, Matched: true},
+		{Name: "regex_trailing_dot", URL: "https://api.example.com./a", Rules: []string{`^api\.example\.com$`}, Matched: true},
+		{Name: "regex_unanchored", URL: "https://a.evil.com/a", Rules: []string{`.*\.evil\.com`}, Matched: true},
+		{Name: "empty_rule", URL: "https://example.com/a", Rules: []string{""}},
+		{Name: "any_rule_matches", URL: "https://example.com/a", Rules: []string{"other.com", "example.com"}, Matched: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			u, err := url.Parse(tc.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			allowErr := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{
+				AllowedHosts: tc.Rules,
+			})
+			if tc.Matched != (allowErr == nil) {
+				t.Errorf("allowed hosts: expected matched=%v, got error: %v", tc.Matched, allowErr)
+			}
+
+			blockErr := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{
+				BlockedHosts: tc.Rules,
+			})
+			if tc.Matched != (blockErr != nil) {
+				t.Errorf("blocked hosts: expected matched=%v, got error: %v", tc.Matched, blockErr)
+			}
+		})
+	}
+
+	t.Run("invalid_regex", func(t *testing.T) {
+		u := &url.URL{Scheme: "https", Host: "example.com"}
+
+		err := ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{
+			AllowedHosts: []string{"^(example"},
+		})
+		if err == nil || !strings.Contains(err.Error(), "failed to parse allowed host rule") {
+			t.Errorf("expected allowed host rule parse error, got: %v", err)
+		}
+
+		err = ValidateURLWithOptions(context.Background(), u, &ValidateHTTPURLOptions{
+			BlockedHosts: []string{"^(example"},
+		})
+		if err == nil || !strings.Contains(err.Error(), "failed to parse blocked host rule") {
+			t.Errorf("expected blocked host rule parse error, got: %v", err)
+		}
+	})
+}
+
 func TestValidateURL_BlockedHosts(t *testing.T) {
 	t.Run("blocked host returns ErrInvalidURI", func(t *testing.T) {
 		u := &url.URL{Scheme: "https", Host: "127.0.0.1"}

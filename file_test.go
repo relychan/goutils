@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/relychan/goutils/httperror"
@@ -980,6 +981,17 @@ func TestFileReaderFromPath_IncludeExcludePaths(t *testing.T) {
 	})
 }
 
+// mockDoer counts requests and fails each one, to assert that no request is sent.
+type mockDoer struct {
+	calls int
+}
+
+func (m *mockDoer) Do(_ *http.Request) (*http.Response, error) {
+	m.calls++
+
+	return nil, errors.New("unexpected HTTP request")
+}
+
 func TestFileReaderFromPath_AllowedBlockedHosts(t *testing.T) {
 	t.Run("allowed_host_passes", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1062,6 +1074,24 @@ func TestFileReaderFromPath_AllowedBlockedHosts(t *testing.T) {
 		)
 		if err == nil {
 			t.Fatal("expected error: blocked host should take precedence")
+		}
+	})
+
+	t.Run("allowed_host_rejects_substring_match", func(t *testing.T) {
+		client := &mockDoer{}
+
+		_, _, err := FileReaderFromPath(
+			context.Background(),
+			"https://example.com.evil.net/config.json",
+			DownloadFileWithHTTPClient(client),
+			DownloadFileWithAllowedHosts([]string{"example.com"}),
+		)
+		if err == nil || !strings.Contains(err.Error(), "Hostname is not allowed") {
+			t.Fatalf("expected host not allowed error, got: %v", err)
+		}
+
+		if client.calls != 0 {
+			t.Fatalf("expected no HTTP request, got %d", client.calls)
 		}
 	})
 
