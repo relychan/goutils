@@ -16,7 +16,9 @@ package goutils
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -761,4 +763,131 @@ func TestUnwrapPointerFromReflectValue(t *testing.T) {
 			t.Error("expected not null for function")
 		}
 	})
+}
+
+func TestClone(t *testing.T) {
+	testCases := []struct {
+		Name  string
+		Value any
+	}{
+		{Name: "nil", Value: nil},
+		{Name: "string", Value: "foo"},
+		{Name: "number", Value: 1.5},
+		{Name: "nil map", Value: map[string]any(nil)},
+		{Name: "nil slice", Value: []any(nil)},
+		{Name: "nested", Value: map[string]any{
+			"a": []any{1, nil, map[string]any{"b": "c"}},
+			"d": map[string][]int{"e": {1, 2}},
+		}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			result := Clone(tc.Value)
+			if !reflect.DeepEqual(tc.Value, result) {
+				t.Errorf("expected %#v, got %#v", tc.Value, result)
+			}
+
+			if reflect.TypeOf(tc.Value) != reflect.TypeOf(result) {
+				t.Errorf("expected type %T, got %T", tc.Value, result)
+			}
+		})
+	}
+}
+
+func TestCloneIndependence(t *testing.T) {
+	t.Run("nested any", func(t *testing.T) {
+		original := map[string]any{
+			"a": []any{1, nil, map[string]any{"b": "c"}},
+			"d": map[string][]int{"e": {1, 2}},
+		}
+
+		var value any = original
+
+		cloned, ok := Clone(value).(map[string]any)
+		if !ok {
+			t.Fatalf("expected map[string]any, got %T", Clone(value))
+		}
+
+		cloned["a"].([]any)[2].(map[string]any)["b"] = "x" //nolint:forcetypeassert
+		cloned["d"].(map[string][]int)["e"][0] = 9         //nolint:forcetypeassert
+		cloned["new"] = true
+
+		expected := map[string]any{
+			"a": []any{1, nil, map[string]any{"b": "c"}},
+			"d": map[string][]int{"e": {1, 2}},
+		}
+
+		if !reflect.DeepEqual(expected, original) {
+			t.Errorf("original was mutated: %#v", original)
+		}
+	})
+
+	t.Run("typed", func(t *testing.T) {
+		original := map[string][]string{"a": {"b"}}
+		cloned := Clone(original)
+		cloned["a"][0] = "x"
+
+		if original["a"][0] != "b" {
+			t.Errorf("original was mutated: %v", original)
+		}
+	})
+
+	t.Run("named type", func(t *testing.T) {
+		type namedMap map[string]any
+
+		original := namedMap{"a": []any{"b"}}
+		cloned := Clone(original)
+		cloned["a"].([]any)[0] = "x" //nolint:forcetypeassert
+
+		if original["a"].([]any)[0] != "b" { //nolint:forcetypeassert
+			t.Errorf("original was mutated: %v", original)
+		}
+	})
+
+	t.Run("scalar slice", func(t *testing.T) {
+		original := []byte("abc")
+		cloned := Clone(original)
+		cloned[0] = 'x'
+
+		if string(original) != "abc" {
+			t.Errorf("original was mutated: %s", original)
+		}
+	})
+
+	t.Run("array", func(t *testing.T) {
+		original := map[string]any{"a": [2][]int{{1}, {2}}}
+		cloned := Clone(original)
+		cloned["a"].([2][]int)[0][0] = 9 //nolint:forcetypeassert
+
+		if original["a"].([2][]int)[0][0] != 1 { //nolint:forcetypeassert
+			t.Errorf("original was mutated: %v", original)
+		}
+	})
+
+	t.Run("interface with methods", func(t *testing.T) {
+		original := []fmt.Stringer{testStringerSlice{"a"}}
+		cloned := Clone(original)
+		cloned[0].(testStringerSlice)[0] = "x" //nolint:forcetypeassert
+
+		if original[0].String() != "a" {
+			t.Errorf("original was mutated: %v", original)
+		}
+	})
+
+	t.Run("pointers are shared", func(t *testing.T) {
+		inner := []int{1}
+		original := map[string]*[]int{"a": &inner}
+		cloned := Clone(original)
+
+		if cloned["a"] != original["a"] {
+			t.Error("expected pointer to be shared")
+		}
+	})
+}
+
+type testStringerSlice []string
+
+func (s testStringerSlice) String() string {
+	return strings.Join(s, ",")
 }

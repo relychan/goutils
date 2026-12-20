@@ -15,7 +15,7 @@ Guidance for AI coding agents working in this repository.
 ```
 goutils/
 ├── all_or_strings.go      # AllOrListString, Wildcard, AllOrListWildcardString (JSON/YAML: "*" or []string)
-├── data.go                # IsZero, IsZeroPtr, IsZeroer, IsNil, UnwrapPointerFromReflectValue
+├── data.go                # IsZero, IsZeroPtr, IsZeroer, IsNil, Clone, UnwrapPointerFromReflectValue
 ├── doc.go                 # Package doc
 ├── duration.go            # Duration type with extended units (y/w/d/h/m/s/ms), ParseDuration
 ├── equal.go               # DeepEqual, Equaler, Equal*Ptr / EqualMap* / EqualComparable* helpers
