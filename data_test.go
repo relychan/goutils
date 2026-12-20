@@ -875,6 +875,38 @@ func TestCloneIndependence(t *testing.T) {
 		}
 	})
 
+	t.Run("nil interface type", func(t *testing.T) {
+		var original fmt.Stringer
+
+		if cloned := Clone(original); cloned != nil {
+			t.Errorf("expected nil, got %#v", cloned)
+		}
+	})
+
+	t.Run("non-collection types", func(t *testing.T) {
+		duration := Duration(time.Second)
+		if cloned := Clone(duration); cloned != duration {
+			t.Errorf("expected %v, got %v", duration, cloned)
+		}
+
+		type testStruct struct{ Items []int }
+
+		original := testStruct{Items: []int{1}}
+		if cloned := Clone(original); &cloned.Items[0] != &original.Items[0] {
+			t.Error("expected struct fields to be shared")
+		}
+	})
+
+	t.Run("typed slice of any maps", func(t *testing.T) {
+		original := []map[string]any{{"a": []any{"b"}}}
+		cloned := Clone(original)
+		cloned[0]["a"].([]any)[0] = "x" //nolint:forcetypeassert
+
+		if original[0]["a"].([]any)[0] != "b" { //nolint:forcetypeassert
+			t.Errorf("original was mutated: %v", original)
+		}
+	})
+
 	t.Run("pointers are shared", func(t *testing.T) {
 		inner := []int{1}
 		original := map[string]*[]int{"a": &inner}
@@ -882,6 +914,46 @@ func TestCloneIndependence(t *testing.T) {
 
 		if cloned["a"] != original["a"] {
 			t.Error("expected pointer to be shared")
+		}
+	})
+}
+
+func BenchmarkClone(b *testing.B) {
+	document := map[string]any{
+		"name":  "x",
+		"n":     1.5,
+		"ok":    true,
+		"tags":  []any{"a", "b", "c"},
+		"inner": map[string]any{"k": []any{1.0, 2.0, map[string]any{"z": "y"}}},
+	}
+
+	b.Run("string", func(b *testing.B) {
+		for b.Loop() {
+			_ = Clone("hello")
+		}
+	})
+
+	b.Run("any string", func(b *testing.B) {
+		var value any = "hello"
+
+		for b.Loop() {
+			_ = Clone(value)
+		}
+	})
+
+	b.Run("any document", func(b *testing.B) {
+		var value any = document
+
+		for b.Loop() {
+			_ = Clone(value)
+		}
+	})
+
+	b.Run("typed slice", func(b *testing.B) {
+		value := []map[string][]int{{"a": {1, 2, 3}}, {"b": {4, 5}}}
+
+		for b.Loop() {
+			_ = Clone(value)
 		}
 	})
 }

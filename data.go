@@ -158,17 +158,56 @@ func IsNil(value any) bool {
 // cloned. Value must not contain cycles (a map or slice that contains itself, directly or
 // through interface values), otherwise Clone recurses until the stack overflows.
 func Clone[T any](value T) T {
-	rv := reflect.ValueOf(&value).Elem()
-
-	if !isCloneableKind(rv.Kind()) {
+	// Scalars, structs, pointers and other non-collection types need no copy. Checking the static
+	// type first avoids boxing value into an interface.
+	if !isCloneableKind(reflect.TypeFor[T]().Kind()) {
 		return value
 	}
 
-	var result T
-
-	reflect.ValueOf(&result).Elem().Set(cloneReflectValue(rv))
+	result, ok := cloneAny(value).(T)
+	if !ok {
+		// Only reached when T is an interface type and value is nil: there is nothing to copy.
+		return value
+	}
 
 	return result
+}
+
+// cloneAny deep-copies value. The JSON-like shapes map[string]any and []any are copied with
+// plain loops; other maps, slices and arrays go through reflection.
+func cloneAny(value any) any {
+	switch typedValue := value.(type) {
+	case map[string]any:
+		if typedValue == nil {
+			return typedValue
+		}
+
+		result := make(map[string]any, len(typedValue))
+
+		for key, item := range typedValue {
+			result[key] = cloneAny(item)
+		}
+
+		return result
+	case []any:
+		if typedValue == nil {
+			return typedValue
+		}
+
+		result := make([]any, len(typedValue))
+
+		for i, item := range typedValue {
+			result[i] = cloneAny(item)
+		}
+
+		return result
+	default:
+		if value == nil || !isCloneableKind(reflect.TypeOf(value).Kind()) {
+			return value
+		}
+
+		return cloneReflectValue(reflect.ValueOf(value)).Interface()
+	}
 }
 
 // isCloneableKind reports whether values of the kind may hold maps or slices that Clone copies.
@@ -189,7 +228,7 @@ func cloneReflectValue(rv reflect.Value) reflect.Value {
 		}
 
 		result := reflect.New(rv.Type()).Elem()
-		result.Set(cloneReflectValue(rv.Elem()))
+		result.Set(reflect.ValueOf(cloneAny(rv.Interface())))
 
 		return result
 	case reflect.Map:
