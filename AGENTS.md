@@ -15,7 +15,7 @@ Guidance for AI coding agents working in this repository.
 ```
 goutils/
 ├── all_or_strings.go      # AllOrListString, Wildcard, AllOrListWildcardString (JSON/YAML: "*" or []string)
-├── data.go                # IsZero, IsZeroPtr, IsZeroer, IsNil, Clone, UnwrapPointerFromReflectValue
+├── data.go                # IsZero, IsZeroPtr, IsZeroer, IsNil, Clone, Cloner, UnwrapPointerFromReflectValue
 ├── doc.go                 # Package doc
 ├── duration.go            # Duration type with extended units (y/w/d/h/m/s/ms), ParseDuration
 ├── equal.go               # DeepEqual, Equaler, Equal*Ptr / EqualMap* / EqualComparable* helpers
@@ -85,6 +85,7 @@ Do not run `golangci-lint fmt`: it also reformats test files, which `golangci-li
 ### Equality and zero checks
 - Types can implement `Equaler[T]` (`Equal(T) bool`) and `IsZeroer` (`IsZero() bool`); `DeepEqual`, `EqualSlicePtr`, `IsZero` etc. use them.
 - Equality helpers take an `omitZero` flag that treats zero values as equal to absent ones.
+- `Clone` deep-copies maps, slices and arrays (with a reflection-free fast path for `map[string]any` and `[]any`). It does not traverse structs or pointers: types opt in by implementing `Cloner[T]` (`Clone() T`), which `Clone` calls at the top level and inside collections, except on nil values.
 
 ### File/URL Reading (`file.go`)
 - `FileReaderFromPath` supports local filesystem paths and HTTP/HTTPS URLs; download behavior is configured with `DownloadFile*` options (HTTP client, allowed/blocked hosts, include/exclude paths, `DownloadFileWithValidateIPOptions`, `DownloadFileWithMaxSize`). All limits and IP checks are opt-in; there is no default timeout or max size.

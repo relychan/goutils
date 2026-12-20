@@ -907,6 +907,102 @@ func TestCloneIndependence(t *testing.T) {
 		}
 	})
 
+	t.Run("cloner pointer receiver", func(t *testing.T) {
+		shared := &testCloneOptions{Tags: []string{"shared"}}
+		original := &testCloneConfig{
+			Name:    "a",
+			Options: &testCloneOptions{Tags: []string{"b"}},
+			Shared:  shared,
+		}
+
+		cloned := Clone(original)
+		if cloned == original || cloned.Options == original.Options {
+			t.Fatal("expected Clone method to copy the config and its options")
+		}
+
+		cloned.Options.Tags[0] = "x"
+
+		if original.Options.Tags[0] != "b" {
+			t.Errorf("original was mutated: %v", original.Options.Tags)
+		}
+
+		if cloned.Shared != shared {
+			t.Error("expected the Clone method to keep the shared field")
+		}
+	})
+
+	t.Run("cloner value receiver", func(t *testing.T) {
+		items := []int{1}
+		original := testCloneValue{Items: &items}
+		cloned := Clone(original)
+		(*cloned.Items)[0] = 9
+
+		if items[0] != 1 {
+			t.Errorf("original was mutated: %v", items)
+		}
+	})
+
+	t.Run("nested cloners", func(t *testing.T) {
+		newConfig := func() *testCloneConfig {
+			return &testCloneConfig{Options: &testCloneOptions{Tags: []string{"b"}}}
+		}
+
+		original := map[string]any{
+			"map":   map[string]*testCloneConfig{"a": newConfig()},
+			"slice": []any{newConfig()},
+			"array": [1]*testCloneConfig{newConfig()},
+			"value": testCloneValue{Items: &[]int{1}},
+		}
+
+		cloned := Clone(original)
+		cloned["map"].(map[string]*testCloneConfig)["a"].Options.Tags[0] = "x" //nolint:forcetypeassert
+		cloned["slice"].([]any)[0].(*testCloneConfig).Options.Tags[0] = "x"    //nolint:forcetypeassert
+		cloned["array"].([1]*testCloneConfig)[0].Options.Tags[0] = "x"         //nolint:forcetypeassert
+		(*cloned["value"].(testCloneValue).Items)[0] = 9                       //nolint:forcetypeassert
+
+		tags := []string{
+			original["map"].(map[string]*testCloneConfig)["a"].Options.Tags[0], //nolint:forcetypeassert
+			original["slice"].([]any)[0].(*testCloneConfig).Options.Tags[0],    //nolint:forcetypeassert
+			original["array"].([1]*testCloneConfig)[0].Options.Tags[0],         //nolint:forcetypeassert
+		}
+
+		for i, tag := range tags {
+			if tag != "b" {
+				t.Errorf("original %d was mutated: %s", i, tag)
+			}
+		}
+
+		if (*original["value"].(testCloneValue).Items)[0] != 1 { //nolint:forcetypeassert
+			t.Error("original value was mutated")
+		}
+	})
+
+	t.Run("nil cloner is not called", func(t *testing.T) {
+		var original *testCloneConfig
+
+		if cloned := Clone(original); cloned != nil {
+			t.Errorf("expected nil, got %#v", cloned)
+		}
+
+		originalMap := map[string]*testCloneConfig{"a": nil}
+		if cloned := Clone(originalMap); cloned["a"] != nil {
+			t.Errorf("expected nil, got %#v", cloned["a"])
+		}
+
+		if cloned := Clone([]any{original}); cloned[0] != original {
+			t.Errorf("expected typed nil, got %#v", cloned[0])
+		}
+	})
+
+	t.Run("mismatched clone method is ignored", func(t *testing.T) {
+		original := []testWrongClone{{Items: []int{1}}}
+		cloned := Clone(original)
+
+		if cloned[0].Items == nil || &cloned[0].Items[0] != &original[0].Items[0] {
+			t.Error("expected struct fields to be shared")
+		}
+	})
+
 	t.Run("pointers are shared", func(t *testing.T) {
 		inner := []int{1}
 		original := map[string]*[]int{"a": &inner}
@@ -949,6 +1045,26 @@ func BenchmarkClone(b *testing.B) {
 		}
 	})
 
+	b.Run("cloner", func(b *testing.B) {
+		value := &testCloneConfig{Options: &testCloneOptions{Tags: []string{"a"}}}
+
+		for b.Loop() {
+			_ = Clone(value)
+		}
+	})
+
+	b.Run("nested cloners", func(b *testing.B) {
+		value := []any{
+			&testCloneConfig{Options: &testCloneOptions{Tags: []string{"a"}}},
+			"b",
+			1.5,
+		}
+
+		for b.Loop() {
+			_ = Clone(value)
+		}
+	})
+
 	b.Run("typed slice", func(b *testing.B) {
 		value := []map[string][]int{{"a": {1, 2, 3}}, {"b": {4, 5}}}
 
@@ -956,6 +1072,45 @@ func BenchmarkClone(b *testing.B) {
 			_ = Clone(value)
 		}
 	})
+}
+
+type testCloneOptions struct {
+	Tags []string
+}
+
+type testCloneConfig struct {
+	Name    string
+	Options *testCloneOptions
+	Shared  *testCloneOptions
+}
+
+// Clone copies Options and keeps Shared. It dereferences c, so calling it on nil panics.
+func (c *testCloneConfig) Clone() *testCloneConfig {
+	result := *c
+
+	if c.Options != nil {
+		result.Options = &testCloneOptions{Tags: Clone(c.Options.Tags)}
+	}
+
+	return &result
+}
+
+type testCloneValue struct {
+	Items *[]int
+}
+
+func (v testCloneValue) Clone() testCloneValue {
+	items := Clone(*v.Items)
+
+	return testCloneValue{Items: &items}
+}
+
+type testWrongClone struct {
+	Items []int
+}
+
+func (testWrongClone) Clone() any {
+	panic("Clone with a different return type must not be called")
 }
 
 type testStringerSlice []string
